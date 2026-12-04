@@ -1,0 +1,184 @@
+body {
+  max-width: 1440px;
+  margin: 0 auto;
+  padding: 20px 24px;
+  font-family: system-ui, sans-serif;
+  line-height: 1.45;
+}
+
+#room-view > header {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 20px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid #ddd;
+}
+
+#room-view > header > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+main {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(300px, 1fr);
+  gap: 24px;
+  align-items: start;
+}
+
+@media (max-width: 880px) {
+  main {
+    grid-template-columns: 1fr;
+  }
+}
+
+#player-stage {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  background: #000;
+}
+
+#player-stage iframe,
+#yt-player {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+#player-empty {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #ccc;
+  background: #111;
+  pointer-events: none;
+}
+
+#player-empty[hidden],
+#notice-bar[hidden],
+#telemetry-panel[hidden] {
+  display: none;
+}
+
+#notice-bar {
+  margin-top: 10px;
+  padding: 8px 10px;
+  border: 1px solid #bbb;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+}
+
+main nav {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  margin-top: 12px;
+}
+
+main nav > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+main nav label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.9rem;
+  color: #444;
+  cursor: pointer;
+}
+
+#telemetry-panel {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid #e5e5e5;
+  font-size: 0.875rem;
+  font-variant-numeric: tabular-nums;
+  color: #444;
+}
+
+aside {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+
+aside h2 {
+  margin: 0 0 10px;
+  font-size: 1.05rem;
+}
+
+aside > section > label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 6px 0;
+}
+
+aside section > header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 10px;
+}
+
+aside section > header h2 {
+  margin: 0;
+}
+
+#queue-add-form {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+#queue-add-form input {
+  flex: 1;
+  min-width: 0;
+}
+
+#participants-list,
+#queue-list {
+  margin: 0;
+  padding-left: 20px;
+}
+
+#participants-list li,
+#queue-list li {
+  margin: 8px 0;
+}
+
+.queue-item-actions {
+  display: inline-flex;
+  gap: 4px;
+  margin-left: 8px;
+}
+
+.queue-active {
+  font-weight: bold;
+}
+
+#settings-hint,
+#queue-status {
+  color: #666;
+  font-size: 0.9em;
+  margin: 6px 0 0;
+}

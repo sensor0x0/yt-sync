@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>yt-sync</title>
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <section id="lobby-view">
+    <h1>yt-sync</h1>
+    <p>Serverless WebRTC YouTube watch party (Cloudflare STUN + Nostr signaling).</p>
+
+    <p>
+      <label for="display-name-input">Display Name</label>
+      <input id="display-name-input" type="text" maxlength="24" placeholder="Your name">
+    </p>
+
+    <p>
+      <button id="create-room-btn" type="button">Create room</button>
+    </p>
+
+    <hr>
+
+    <form id="join-form">
+      <label for="room-code-input">Room code</label>
+      <input id="room-code-input" type="text" maxlength="12" placeholder="XXXX-XXXX" autocomplete="off">
+      <button type="submit">Join room</button>
+    </form>
+
+    <p id="lobby-error" role="alert" hidden></p>
+  </section>
+
+  <section id="room-view" hidden>
+    <header>
+      <div>
+        <span>Room: <strong id="room-code-display">XXXX-XXXX</strong></span>
+        <button id="copy-code-btn" type="button">Copy code</button>
+        <button id="copy-link-btn" type="button">Copy room link</button>
+      </div>
+      <button id="leave-room-btn" type="button">Leave room</button>
+    </header>
+
+    <main>
+      <div>
+        <div id="player-stage">
+          <div id="yt-player"></div>
+          <div id="player-empty">Queue is empty.</div>
+        </div>
+
+        <div id="notice-bar" hidden>
+          <span id="notice-text"></span>
+          <button id="notice-action-btn" type="button" hidden></button>
+        </div>
+
+        <nav>
+          <div>
+            <button id="prev-btn" type="button">Prev</button>
+            <button id="next-btn" type="button">Next</button>
+            <button id="resync-btn" type="button">Force resync</button>
+          </div>
+          <label>
+            <input id="telemetry-toggle" type="checkbox">
+            Show telemetry
+          </label>
+        </nav>
+
+        <section id="telemetry-panel" aria-label="Sync Telemetry" hidden>
+          <span>Role: <strong id="tel-role">-</strong></span>
+          <span>Ping (RTT): <strong id="tel-rtt">-</strong></span>
+          <span>Clock Offset: <strong id="tel-offset">-</strong></span>
+          <span>Drift: <strong id="tel-drift">-</strong></span>
+          <span>Sync State: <strong id="tel-state">-</strong></span>
+          <span>Peers: <strong id="tel-peers">1</strong></span>
+        </section>
+      </div>
+
+      <aside>
+        <section>
+          <h2>Room Settings</h2>
+          <label>
+            <input id="setting-allow-queue" type="checkbox">
+            Allow viewers to modify queue
+          </label>
+          <label>
+            <input id="setting-allow-pause" type="checkbox">
+            Allow viewers to pause video
+          </label>
+          <label>
+            <input id="setting-pause-buffer" type="checkbox">
+            Pause for buffering viewers
+          </label>
+          <label>
+            <input id="setting-skip-sponsors" type="checkbox">
+            <a href="https://sponsor.ajay.app" target="_blank" rel="noopener noreferrer">SponsorBlock</a>
+          </label>
+          <p id="settings-hint" hidden></p>
+        </section>
+
+        <section>
+          <h2>Participants</h2>
+          <ul id="participants-list"></ul>
+        </section>
+
+        <section>
+          <header>
+            <h2>Queue</h2>
+            <button id="clear-queue-btn" type="button">Clear queue</button>
+          </header>
+          <form id="queue-add-form">
+            <input id="queue-url-input" type="text" placeholder="YouTube video or playlist URL / ID">
+            <button id="queue-add-btn" type="submit">Add</button>
+          </form>
+          <p id="queue-status" hidden></p>
+          <ol id="queue-list"></ol>
+        </section>
+      </aside>
+    </main>
+  </section>
+
+  <script type="importmap">
+  {
+    "imports": {
+      "trystero/nostr": "https://esm.sh/trystero@0.22.0/nostr"
+    }
+  }
+  </script>
+  <script type="module" src="./js/main.js"></script>
+</body>
+</html>
