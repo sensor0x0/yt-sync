@@ -5,6 +5,10 @@ export class RoomUI {
   constructor(doc = document) {
     this.el = {
       lobbyView: doc.getElementById('lobby-view'),
+      connectingView: doc.getElementById('connecting-view'),
+      connectingCode: doc.getElementById('connecting-code'),
+      connectingStatus: doc.getElementById('connecting-status'),
+      cancelConnectBtn: doc.getElementById('cancel-connect-btn'),
       roomView: doc.getElementById('room-view'),
       displayNameInput: doc.getElementById('display-name-input'),
       createRoomBtn: doc.getElementById('create-room-btn'),
@@ -30,7 +34,7 @@ export class RoomUI {
 
       telRole: doc.getElementById('tel-role'),
       telRtt: doc.getElementById('tel-rtt'),
-      telOffset: doc.getElementById('tel-offset'),
+      telJitter: doc.getElementById('tel-jitter'),
       telDrift: doc.getElementById('tel-drift'),
       telState: doc.getElementById('tel-state'),
       telPeers: doc.getElementById('tel-peers'),
@@ -96,17 +100,39 @@ export class RoomUI {
   }
 
   showLobby() {
+    this.el.connectingView.hidden = true;
     this.el.roomView.hidden = true;
     this.el.lobbyView.hidden = false;
     this.setNotice(null);
     this.setQueueStatus('');
   }
 
-  showRoom(roomCode, handlers) {
+  showConnecting(roomCode, onCancel) {
+    this.showLobbyError('');
+    this.el.lobbyView.hidden = true;
+    this.el.roomView.hidden = true;
+    this.el.connectingCode.textContent = roomCode;
+    this.el.connectingStatus.textContent = 'Looking for host and peers.';
+    this.el.connectingView.hidden = false;
+    this.el.cancelConnectBtn.onclick = () => onCancel();
+  }
+
+  setConnectingStatus(msg) {
+    this.el.connectingStatus.textContent = msg;
+  }
+
+  revealRoom() {
+    this.el.lobbyView.hidden = true;
+    this.el.connectingView.hidden = true;
+    this.el.roomView.hidden = false;
+  }
+
+  showRoom(roomCode, handlers, { showImmediately = true } = {}) {
     this.showLobbyError('');
     this.el.roomCodeDisplay.textContent = roomCode;
-    this.el.lobbyView.hidden = true;
-    this.el.roomView.hidden = false;
+    if (showImmediately) {
+      this.revealRoom();
+    }
 
     this.el.telemetryToggle.checked = false;
     this.el.telemetryPanel.hidden = true;
@@ -311,14 +337,14 @@ export class RoomUI {
 
     if (isHost) {
       this.el.telRtt.textContent = '0 ms (Host)';
-      this.el.telOffset.textContent = '0.0 ms';
+      this.el.telJitter.textContent = '0.0 ms';
       this.el.telDrift.textContent = '0.0 ms';
     } else {
       this.el.telRtt.textContent = clockTelemetry.rttMs != null
         ? `${Math.round(clockTelemetry.rttMs)} ms`
         : 'Measuring...';
-      this.el.telOffset.textContent = clockTelemetry.synced
-        ? `${clockTelemetry.offsetMs >= 0 ? '+' : ''}${clockTelemetry.offsetMs.toFixed(1)} ms`
+      this.el.telJitter.textContent = clockTelemetry.jitterMs != null
+        ? `±${clockTelemetry.jitterMs.toFixed(1)} ms`
         : 'Syncing...';
       this.el.telDrift.textContent = hasVideo
         ? `${engineTelemetry.driftMs >= 0 ? '+' : ''}${engineTelemetry.driftMs.toFixed(1)} ms`

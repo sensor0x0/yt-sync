@@ -40,6 +40,7 @@ export class RoomSession {
     this.clock = new ClockSync();
     this.autoplayBlocked = false;
     this.destroyed = false;
+    this._hasInitialState = isCreator;
     this._sponsorVideoId = null;
     this._sponsorLoadedForVideoId = null;
     this._sponsorSegments = [];
@@ -105,14 +106,6 @@ export class RoomSession {
   async start() {
     this._bindTransport();
 
-    if (!this.isCreator) {
-      this._hostDiscoveryTimer = setTimeout(() => {
-        if (!this.destroyed && !this.state.hostId && this.transport.getPeerIds().length === 0) {
-          this.ui.setNotice('No host found in room yet. Waiting for host or peers...');
-        }
-      }, 4500);
-    }
-
     this.ui.showRoom(this.roomCode, {
       getInviteUrl: () => buildInviteUrl(window.location.href, this.roomCode),
       onLeave: () => this.onLeave(),
@@ -126,7 +119,16 @@ export class RoomSession {
       onClearQueue: () => this.submitIntent({ type: 'queue:clear' }),
       onAddUrl: (raw, clearInput) => this._handleAddUrl(raw, clearInput),
       onTelemetryShown: () => this._renderTelemetry()
-    });
+    }, { showImmediately: this.isCreator });
+
+    if (!this.isCreator) {
+      this.ui.showConnecting(this.roomCode, () => this.onLeave());
+      this._hostDiscoveryTimer = setTimeout(() => {
+        if (!this.destroyed && !this._hasInitialState) {
+          this.ui.setConnectingStatus('Still looking for host... Make sure the room code is correct and the host is online.');
+        }
+      }, 5000);
+    }
 
     this._onStateUpdated();
     window.addEventListener('beforeunload', this._onBeforeUnload);
@@ -255,6 +257,9 @@ export class RoomSession {
 
   _bindTransport() {
     this.transport.on('peerJoin', (peerId) => {
+      if (!this._hasInitialState) {
+        this.ui.setConnectingStatus('Connected to peer, syncing room...');
+      }
       this.transport.sendHello(
         { name: this.displayName, joinedAt: this.joinedAt, isHost: this.isHost(), hostEpoch: this.state.hostEpoch },
         peerId
@@ -289,6 +294,11 @@ export class RoomSession {
       }
       const hostChanged = this.state.hostId !== snapshot.hostId;
       this.state.applySnapshot(snapshot);
+      if (!this._hasInitialState) {
+        this._hasInitialState = true;
+        clearTimeout(this._hostDiscoveryTimer);
+        this.ui.revealRoom();
+      }
       if (!this.isHost() && hostChanged) {
         this.clock.reset();
         this._startClockBurst();

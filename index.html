@@ -32,6 +32,14 @@
     <p id="lobby-error" role="alert" hidden></p>
   </section>
 
+  <section id="connecting-view" hidden>
+    <p>Joining room <strong id="connecting-code">----</strong>...</p>
+    <p id="connecting-status">Looking for host and peers.</p>
+    <p>
+      <button id="cancel-connect-btn" type="button">Cancel</button>
+    </p>
+  </section>
+
   <section id="room-view" hidden>
     <header>
       <div>
@@ -69,7 +77,7 @@
         <section id="telemetry-panel" aria-label="Sync Telemetry" hidden>
           <span>Role: <strong id="tel-role">-</strong></span>
           <span>Ping (RTT): <strong id="tel-rtt">-</strong></span>
-          <span>Clock Offset: <strong id="tel-offset">-</strong></span>
+          <span>Jitter: <strong id="tel-jitter">-</strong></span>
           <span>Drift: <strong id="tel-drift">-</strong></span>
           <span>Sync State: <strong id="tel-state">-</strong></span>
           <span>Peers: <strong id="tel-peers">1</strong></span>
