@@ -12,8 +12,6 @@ export const NAME_STORAGE_KEY = 'yt-sync-display-name';
 // 32 chars (no 0/O/1/I) so random bytes map evenly without modulo bias.
 export const ROOM_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
-export const SCHEDULE_LEAD_MS = 350;
-export const SEEK_LEAD_MS = 250;
 export const MAX_BATCH_ADD = 200;
 
 export const CLOCK_CONFIG = {
@@ -26,14 +24,16 @@ export const CLOCK_CONFIG = {
 };
 
 export const SYNC_CONFIG = {
-  deadbandMs: 45,
-  hysteresisMs: 20,
-  pulseMaxDriftMs: 600,
-  seekCooldownMs: 1000,
-  nudgeCooldownMs: 600,
+  deadbandMs: 80,
+  maxAdaptiveDeadbandMs: 200,
+  hysteresisMs: 30,
+  pulseMaxDriftMs: 1500,
+  sustainedDriftMs: 1200,
+  postBufferSettleMs: 400,
+  seekCooldownMs: 3000,
+  nudgeCooldownMs: 3000,
   hostHeartbeatMs: 2000,
   cmdThrottleMs: 700,
-  bufferSafetyTimeoutMs: 10000,
   telemetryRenderMs: 200,
   telemetrySendMs: 2000
 };

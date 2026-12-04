@@ -10,7 +10,6 @@ export class YouTubePlayerController {
     this.lastObservedState = -1;
     this.suppressUntilMs = 0;
     this.pendingAutoplayCheckTimer = null;
-    this.lastBuffering = false;
     this._pendingLoad = null;
   }
 
@@ -61,12 +60,6 @@ export class YouTubePlayerController {
     if (!YTState) return;
 
     this.lastObservedState = state;
-
-    const isBuffering = state === YTState.BUFFERING;
-    if (isBuffering !== this.lastBuffering) {
-      this.lastBuffering = isBuffering;
-      this.callbacks.onBufferingChange?.(isBuffering);
-    }
 
     if (state === YTState.PLAYING) {
       clearTimeout(this.pendingAutoplayCheckTimer);

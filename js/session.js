@@ -51,7 +51,6 @@ export class RoomSession {
     this._burstRemaining = 0;
     this._telemetryTimer = null;
     this._telemetrySendTimer = null;
-    this._bufferSafetyTimer = null;
     this._hostDiscoveryTimer = null;
     this._onBeforeUnload = () => {
       this.transport.leave().catch(() => {});
@@ -60,9 +59,6 @@ export class RoomSession {
     this.player = new YouTubePlayerController('yt-player', {
       onUserPlay: (t) => this._handleUserPlay(t),
       onUserPause: (t) => this._handleUserPause(t),
-      onBufferingChange: (isBuffering) => {
-        this.submitIntent({ type: 'peer:buffer', bufferState: isBuffering ? 'buffering' : 'ready' });
-      },
       onEnded: () => {
         if (this.isHost()) this.submitIntent({ type: 'playback:ended' });
       },
@@ -151,7 +147,6 @@ export class RoomSession {
     window.removeEventListener('beforeunload', this._onBeforeUnload);
     clearTimeout(this._pingTimer);
     clearTimeout(this._hostDiscoveryTimer);
-    this._clearBufferSafetyTimer();
     clearInterval(this._telemetryTimer);
     clearInterval(this._telemetrySendTimer);
     this.engine.stop();
@@ -198,9 +193,6 @@ export class RoomSession {
     if (!res.ok || res.changed === 'none') return;
     if (res.changed === 'timeline') this._broadcastTimeline();
     else this._broadcastState();
-
-    if (this.state.timeline.pausedByBufferPeerId) this._scheduleBufferSafetyTimer();
-    else this._clearBufferSafetyTimer();
     this._onStateUpdated();
   }
 
@@ -213,24 +205,6 @@ export class RoomSession {
       { hostEpoch: this.state.hostEpoch, timeline: this.state.timeline },
       targetPeers
     );
-  }
-
-  _clearBufferSafetyTimer() {
-    clearTimeout(this._bufferSafetyTimer);
-    this._bufferSafetyTimer = null;
-  }
-
-  _scheduleBufferSafetyTimer() {
-    this._clearBufferSafetyTimer();
-    if (!this.isHost() || !this.state.timeline.pausedByBufferPeerId) return;
-    this._bufferSafetyTimer = setTimeout(() => {
-      if (this.isHost() && this.state.timeline.pausedByBufferPeerId) {
-        for (const p of this.state.participants) {
-          p.bufferState = 'ready';
-        }
-        this.submitIntent({ type: 'playback:play' });
-      }
-    }, SYNC_CONFIG.bufferSafetyTimeoutMs);
   }
 
   _startClockBurst(count = CLOCK_CONFIG.burstCount) {
@@ -367,11 +341,7 @@ export class RoomSession {
     }
 
     if (this.isHost()) {
-      const wasBufferBlocker = this.state.timeline.pausedByBufferPeerId === peerId;
       this.state.removeParticipant(peerId);
-      if (wasBufferBlocker && !this.state.participants.some((p) => p.bufferState === 'buffering')) {
-        this.state.applyIntent(this.selfId, { type: 'playback:play' }, performance.now());
-      }
       this._broadcastState();
       this._onStateUpdated();
     } else {
@@ -435,16 +405,6 @@ export class RoomSession {
         this.ui.setNotice(null);
         this.engine.forceResync();
       });
-      return;
-    }
-    if (this.state.timeline.pausedByBufferPeerId) {
-      const p = this.state.getParticipant(this.state.timeline.pausedByBufferPeerId);
-      const who = p ? p.name : 'a viewer';
-      this.ui.setNotice(
-        `Paused while waiting for ${who} to buffer...`,
-        this.isHost() ? 'Resume now' : null,
-        this.isHost() ? () => this.submitIntent({ type: 'playback:play' }) : null
-      );
       return;
     }
     this.ui.setNotice(null);

@@ -2,12 +2,21 @@ import { SYNC_CONFIG } from './config.js';
 import { computeMediaTimeAt } from './state.js';
 
 export const DEADBAND_MS = SYNC_CONFIG.deadbandMs;
+export const MAX_ADAPTIVE_DEADBAND_MS = SYNC_CONFIG.maxAdaptiveDeadbandMs;
 export const HYSTERESIS_MS = SYNC_CONFIG.hysteresisMs;
 export const PULSE_MAX_DRIFT_MS = SYNC_CONFIG.pulseMaxDriftMs;
+export const SUSTAINED_DRIFT_MS = SYNC_CONFIG.sustainedDriftMs;
+export const POST_BUFFER_SETTLE_MS = SYNC_CONFIG.postBufferSettleMs;
 export const SEEK_COOLDOWN_MS = SYNC_CONFIG.seekCooldownMs;
 export const NUDGE_COOLDOWN_MS = SYNC_CONFIG.nudgeCooldownMs;
 export const HOST_HEARTBEAT_MS = SYNC_CONFIG.hostHeartbeatMs;
 export const CMD_THROTTLE_MS = SYNC_CONFIG.cmdThrottleMs;
+
+// Tight (<80ms) on steady links; widens smoothly up to 200ms when network jitter rises.
+export function computeEffectiveDeadband(jitterMs = 0) {
+  const j = Number.isFinite(jitterMs) && jitterMs > 0 ? jitterMs : 0;
+  return Math.min(MAX_ADAPTIVE_DEADBAND_MS, DEADBAND_MS + Math.round(j * 1.5));
+}
 
 export function pickNudgeRate(availableRates, baseRate, behind) {
   const rates = Array.isArray(availableRates) && availableRates.length > 0 ? availableRates : [1];
@@ -17,9 +26,12 @@ export function pickNudgeRate(availableRates, baseRate, behind) {
   return candidates[0];
 }
 
-// 3-zone drift control: deadband (<=45ms), speed pulse (45..600ms), or hard seek (>600ms).
+// 3-zone drift control: deadband (hold 1.0x), speed pulse (<=1500ms), or hard seek (>1500ms).
 export function chooseCorrectionAction({
   driftMs,
+  deadbandMs = DEADBAND_MS,
+  hysteresisMs = HYSTERESIS_MS,
+  pulseMaxDriftMs = PULSE_MAX_DRIFT_MS,
   availableRates = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2],
   baseRate = 1,
   isPulsing = false,
@@ -31,20 +43,20 @@ export function chooseCorrectionAction({
   const absDrift = Math.abs(driftMs);
 
   if (isPulsing) {
-    if (absDrift <= HYSTERESIS_MS || nowMs >= pulseEndMs) {
+    if (absDrift <= hysteresisMs || nowMs >= pulseEndMs) {
       return { action: 'stop_pulse', rate: baseRate, durationMs: 0 };
     }
-    if (absDrift > PULSE_MAX_DRIFT_MS && nowMs >= seekCooldownUntilMs) {
+    if (absDrift > pulseMaxDriftMs && nowMs >= seekCooldownUntilMs) {
       return { action: 'seek', rate: baseRate, durationMs: 0 };
     }
     return { action: 'continue_pulse', rate: null, durationMs: 0 };
   }
 
-  if (absDrift <= DEADBAND_MS) {
+  if (absDrift <= deadbandMs) {
     return { action: 'hold', rate: baseRate, durationMs: 0 };
   }
 
-  if (absDrift <= PULSE_MAX_DRIFT_MS) {
+  if (absDrift <= pulseMaxDriftMs) {
     if (nowMs < nudgeCooldownUntilMs) {
       return { action: 'hold', rate: baseRate, durationMs: 0 };
     }
@@ -95,11 +107,9 @@ export class SyncEngine {
     this.lastTickLocalMs = 0;
     this.hasTick = false;
 
-    // Adaptive latency estimators (EMAs)
+    // Adaptive seek latency estimator (EMA)
     this.estimatedSeekLatencyMs = 200;
-    this.estimatedPlayStartLatencyMs = 90;
     this.pendingSeek = null;
-    this.pendingStartAtMs = null;
 
     // Drift correction state
     this.activeRate = 1;
@@ -109,6 +119,9 @@ export class SyncEngine {
     this.seekCooldownUntilMs = 0;
     this.lastPlayCmdAtMs = 0;
     this.lastPauseCmdAtMs = 0;
+    this.driftExceedStartMs = null;
+    this.wasBuffering = false;
+    this.postBufferCheckAtMs = 0;
     this.smoothedDriftMs = 0;
     this.syncState = 'Idle';
     this.lastTargetTime = 0;
@@ -144,6 +157,7 @@ export class SyncEngine {
       this.activeRate = this.timeline?.playbackRate || 1;
       this.player.setPlaybackRate(this.activeRate);
       this.smoothedDriftMs = 0;
+      this.driftExceedStartMs = null;
       this.syncState = this.timeline?.videoId ? 'Hosting' : 'Idle';
     }
   }
@@ -159,6 +173,7 @@ export class SyncEngine {
       }
       this.syncState = 'Idle';
       this.smoothedDriftMs = 0;
+      this.driftExceedStartMs = null;
       this.isPulsing = false;
       return;
     }
@@ -170,28 +185,27 @@ export class SyncEngine {
       this.hasTick = false;
       this.isPulsing = false;
       this.pendingSeek = null;
-      this.pendingStartAtMs = null;
+      this.driftExceedStartMs = null;
+      this.wasBuffering = false;
+      this.postBufferCheckAtMs = 0;
       const startSec = this.role === 'host'
         ? this.timeline.mediaTime
         : computeMediaTimeAt(this.timeline, this.clock.hostNow(nowMs));
-      const immediateAutoplay = this.role === 'host'
-        ? this.timeline.playing && (this.timeline.scheduledStartHostMs == null || nowMs >= this.timeline.scheduledStartHostMs)
-        : this.timeline.playing && (this.timeline.scheduledStartHostMs == null || this.clock.hostNow(nowMs) >= this.timeline.scheduledStartHostMs);
 
-      this.player.loadVideo(this.timeline.videoId, startSec, immediateAutoplay);
+      this.player.loadVideo(this.timeline.videoId, startSec, this.timeline.playing);
       this.lastRawTime = startSec;
       this.lastTickMediaTime = startSec;
       this.lastTickLocalMs = nowMs;
       return;
     }
 
-    // Same video: if timeline seq changed, handle state transitions crisply.
     if (!prev || prev.seq !== this.timeline.seq) {
+      this.driftExceedStartMs = null;
       if (!this.timeline.playing) {
         this._endPulse();
         this._issuePause(nowMs);
         const frozen = Math.max(0, this.timeline.mediaTime || 0);
-        if (Math.abs(this.player.getCurrentTime() - frozen) > 0.06) {
+        if (Math.abs(this.player.getCurrentTime() - frozen) > 0.08) {
           this.player.seekTo(frozen);
           this.lastRawTime = frozen;
           this.lastTickMediaTime = frozen;
@@ -200,39 +214,33 @@ export class SyncEngine {
         this.syncState = 'Paused';
         this.smoothedDriftMs = 0;
       } else if (this.role === 'host') {
-        if (this.timeline.scheduledStartHostMs != null && nowMs < this.timeline.scheduledStartHostMs) {
-          this._issuePause(nowMs);
-          const startPos = Math.max(0, this.timeline.mediaTime || 0);
-          if (Math.abs(this.player.getCurrentTime() - startPos) > 0.15) {
-            this.player.seekTo(startPos);
-            this.lastRawTime = startPos;
-            this.lastTickMediaTime = startPos;
-            this.lastTickLocalMs = nowMs;
-          }
-          this.syncState = 'Pre-buffering';
-        } else {
-          const expected = computeMediaTimeAt(this.timeline, nowMs);
-          if (Math.abs(this.player.getCurrentTime() - expected) > 0.35) {
-            this.player.seekTo(expected);
-            this.lastRawTime = expected;
-            this.lastTickMediaTime = expected;
-            this.lastTickLocalMs = nowMs;
-          }
+        // Host stays hands-off on play; only jump if an admin or SponsorBlock moved the timeline.
+        const expected = computeMediaTimeAt(this.timeline, nowMs);
+        if (Math.abs(this.player.getCurrentTime() - expected) > 0.4) {
+          this.player.seekTo(expected);
+          this.lastRawTime = expected;
+          this.lastTickMediaTime = expected;
+          this.lastTickLocalMs = nowMs;
+        }
+        const pState = this.player.getPlayerState();
+        if (pState !== 1 && pState !== 3) {
           this._issuePlay(nowMs);
         }
-      } else if (this.role === 'viewer') {
-        const hostNow = this.clock.hostNow(nowMs);
-        if (
-          this.timeline.scheduledStartHostMs != null &&
-          hostNow < this.timeline.scheduledStartHostMs - this.estimatedPlayStartLatencyMs
-        ) {
-          this._endPulse();
-          this._issuePause(nowMs);
-          const startPos = Math.max(0, this.timeline.mediaTime || 0);
-          if (Math.abs(this.player.getCurrentTime() - startPos) > 0.08) {
-            this.player.seekTo(startPos);
-          }
-          this.syncState = 'Pre-buffering';
+      } else {
+        const target = computeMediaTimeAt(this.timeline, this.clock.hostNow(nowMs));
+        const baseRate = this.timeline.playbackRate || 1;
+        if (Math.abs(this.player.getCurrentTime() - target) > 0.5) {
+          const compensated = Math.max(0, target + (this.estimatedSeekLatencyMs / 1000) * baseRate);
+          this.pendingSeek = { startedAtMs: nowMs };
+          this.player.seekTo(compensated);
+          this.lastRawTime = compensated;
+          this.lastTickMediaTime = compensated;
+          this.lastTickLocalMs = nowMs;
+          this.seekCooldownUntilMs = nowMs + SEEK_COOLDOWN_MS;
+        }
+        const pState = this.player.getPlayerState();
+        if (pState !== 1 && pState !== 3) {
+          this._issuePlay(nowMs);
         }
       }
     }
@@ -265,16 +273,6 @@ export class SyncEngine {
           );
         }
         this.pendingSeek = null;
-      }
-      if (this.pendingStartAtMs != null && playing) {
-        const startDelay = nowMs - this.pendingStartAtMs;
-        if (startDelay >= 10 && startDelay <= 1000) {
-          this.estimatedPlayStartLatencyMs = Math.max(
-            20,
-            Math.min(500, this.estimatedPlayStartLatencyMs * 0.7 + startDelay * 0.3)
-          );
-        }
-        this.pendingStartAtMs = null;
       }
     }
 
@@ -318,15 +316,6 @@ export class SyncEngine {
       this.lastTargetTime = t.mediaTime;
       this.lastEstLocalTime = cur;
       this.syncState = 'Paused';
-      return;
-    }
-
-    if (t.scheduledStartHostMs != null && nowMs < t.scheduledStartHostMs) {
-      const pState = this.player.getPlayerState();
-      if (pState === 1) this._issuePause(nowMs);
-      this.lastTargetTime = t.mediaTime;
-      this.lastEstLocalTime = t.mediaTime;
-      this.syncState = 'Pre-buffering';
       return;
     }
 
@@ -390,30 +379,29 @@ export class SyncEngine {
         this.seekCooldownUntilMs = nowMs + 600;
       }
       this.smoothedDriftMs = 0;
-      this.syncState = t.pausedByBufferPeerId ? 'Waiting (Buffer)' : 'Paused';
-      return;
-    }
-
-    if (t.scheduledStartHostMs != null && hostNow < t.scheduledStartHostMs - this.estimatedPlayStartLatencyMs) {
-      const pState = this.player.getPlayerState();
-      if (pState === 1) this._issuePause(nowMs);
-      this.lastEstLocalTime = this.player.getCurrentTime();
-      this.syncState = 'Pre-buffering';
+      this.driftExceedStartMs = null;
+      this.syncState = 'Paused';
       return;
     }
 
     const pState = this.player.getPlayerState();
     if (pState !== 1 && pState !== 3) {
-      if (this.pendingStartAtMs == null) {
-        this.pendingStartAtMs = nowMs;
-      }
       this._issuePlay(nowMs);
     }
 
+    // Never seek while buffering; let YouTube finish loading and catch up once playing.
     if (pState === 3) {
+      this.wasBuffering = true;
+      this.driftExceedStartMs = null;
+      this._endPulse();
       this.syncState = 'Buffering';
       this.lastEstLocalTime = this.player.getCurrentTime();
       return;
+    }
+
+    if (pState === 1 && this.wasBuffering) {
+      this.wasBuffering = false;
+      this.postBufferCheckAtMs = nowMs + POST_BUFFER_SETTLE_MS;
     }
 
     const prevTickMedia = this.lastTickMediaTime;
@@ -445,8 +433,27 @@ export class SyncEngine {
 
     if (pState !== 1) return;
 
+    const effectiveDeadband = computeEffectiveDeadband(this.clock.jitterMs);
+    if (Math.abs(this.smoothedDriftMs) <= effectiveDeadband) {
+      this.driftExceedStartMs = null;
+    } else if (this.driftExceedStartMs == null) {
+      this.driftExceedStartMs = nowMs;
+    }
+
+    // Client-side prediction: let playback run at 1.0x unless drift persists or a buffer just ended.
+    const postBufferReady = this.postBufferCheckAtMs > 0 && nowMs >= this.postBufferCheckAtMs;
+    const sustained = this.driftExceedStartMs != null && (nowMs - this.driftExceedStartMs) >= SUSTAINED_DRIFT_MS;
+    if (!this.isPulsing && !postBufferReady && !sustained) {
+      this.syncState = 'Locked';
+      return;
+    }
+    if (postBufferReady) {
+      this.postBufferCheckAtMs = 0;
+    }
+
     const decision = chooseCorrectionAction({
       driftMs: this.smoothedDriftMs,
+      deadbandMs: effectiveDeadband,
       availableRates: this.player.getAvailablePlaybackRates(),
       baseRate: t.playbackRate || 1,
       isPulsing: this.isPulsing,
@@ -458,6 +465,7 @@ export class SyncEngine {
 
     if (decision.action === 'stop_pulse') {
       this._endPulse();
+      this.driftExceedStartMs = null;
       this.nudgeCooldownUntilMs = nowMs + NUDGE_COOLDOWN_MS;
       this.syncState = 'Locked';
     } else if (decision.action === 'pulse') {
@@ -470,6 +478,7 @@ export class SyncEngine {
       this.syncState = 'Nudging';
     } else if (decision.action === 'seek') {
       this._endPulse();
+      this.driftExceedStartMs = null;
       const baseRate = t.playbackRate || 1;
       const compensated = Math.max(0, targetTime + (this.estimatedSeekLatencyMs / 1000) * baseRate);
       this.pendingSeek = { startedAtMs: nowMs };
@@ -489,6 +498,8 @@ export class SyncEngine {
     if (!this.timeline || !this.timeline.videoId) return;
     const nowMs = this.nowFn();
     this._endPulse();
+    this.driftExceedStartMs = null;
+    this.postBufferCheckAtMs = 0;
     this.seekCooldownUntilMs = 0;
     this.nudgeCooldownUntilMs = 0;
 

@@ -13,7 +13,6 @@ I highly recommend you, and all viewers, use [uBlock Origin](https://github.com/
 - Shared video queue with playlist support
 - Configurable room permission and admin roles
 - Automatic host migration when the host leaves
-- Optional pause-on-buffering (for your laggy friend)
 - Force resync button
 - SponsorBlock support (off by default)
 
@@ -27,15 +26,15 @@ yt-sync checks how far out of sync everyone is and corrects their playback by ad
 
 ## Sync accuracy
 
-The sync engine uses three ranges:
+The sync engine uses client-side prediction so normal playback stays untouched at 1.0x speed, and corrects sustained drift across three ranges:
 
 | Drift | Correction |
 | ---- | ---- |
-| ≤45ms | No correction |
-| 45-600ms | Adjusts playback speed |
-| >600ms | Seeks to expected position|
+| ≤80ms (scales up to 200ms on jittery connections) | No correction |
+| 80–1500ms (sustained for 1.2s) | Adjusts playback speed |
+| >1500ms (or post-buffer catch-up) | Seeks to expected position |
 
-Once drift falls below 20ms, the playback speed returns to normal.
+Once drift falls below 30ms, playback speed returns to normal. If a viewer is buffering, the sync engine waits for them to finish before catching up rather than interrupting the host.
 
 Clock synchronisation starts with 8 pings at 150ms intervals, followed by one ping every 1.5 seconds. The last 16 measurements are retained and slower measurements are filtered out.
 

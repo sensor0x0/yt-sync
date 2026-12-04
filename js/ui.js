@@ -41,7 +41,6 @@ export class RoomUI {
 
       settingAllowQueue: doc.getElementById('setting-allow-queue'),
       settingAllowPause: doc.getElementById('setting-allow-pause'),
-      settingPauseBuffer: doc.getElementById('setting-pause-buffer'),
       settingSkipSponsors: doc.getElementById('setting-skip-sponsors'),
       settingsHint: doc.getElementById('settings-hint'),
 
@@ -155,9 +154,6 @@ export class RoomUI {
     this.el.settingAllowPause.onchange = () => {
       handlers.onSettingChange({ allowAllPause: this.el.settingAllowPause.checked });
     };
-    this.el.settingPauseBuffer.onchange = () => {
-      handlers.onSettingChange({ pauseOnBuffer: this.el.settingPauseBuffer.checked });
-    };
     this.el.settingSkipSponsors.onchange = () => {
       handlers.onSettingChange({ skipSponsors: this.el.settingSkipSponsors.checked });
     };
@@ -230,12 +226,10 @@ export class RoomUI {
   renderSettings(isHost, settings) {
     this.el.settingAllowQueue.checked = settings.allowAllQueue;
     this.el.settingAllowPause.checked = settings.allowAllPause;
-    this.el.settingPauseBuffer.checked = settings.pauseOnBuffer;
     this.el.settingSkipSponsors.checked = settings.skipSponsors;
 
     this.el.settingAllowQueue.disabled = !isHost;
     this.el.settingAllowPause.disabled = !isHost;
-    this.el.settingPauseBuffer.disabled = !isHost;
     this.el.settingSkipSponsors.disabled = !isHost;
     this.el.settingsHint.textContent = isHost ? '' : 'Only the Host can change room settings.';
     this.el.settingsHint.hidden = isHost;
@@ -251,7 +245,6 @@ export class RoomUI {
       if (p.peerId === hostId) badges.push('Host');
       else if (p.isAdmin) badges.push('Admin');
       if (p.peerId === selfId) badges.push('You');
-      if (p.bufferState === 'buffering') badges.push('Buffering');
 
       const label = document.createElement('span');
       const rttTxt = typeof p.rttMs === 'number' ? ` (${Math.round(p.rttMs)} ms)` : '';

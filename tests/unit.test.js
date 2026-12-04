@@ -21,9 +21,12 @@ import {
   findActiveSegment
 } from '../js/sponsorblock.js';
 import {
+  computeEffectiveDeadband,
   chooseCorrectionAction,
   SyncEngine,
-  DEADBAND_MS
+  DEADBAND_MS,
+  SUSTAINED_DRIFT_MS,
+  POST_BUFFER_SETTLE_MS
 } from '../js/syncEngine.js';
 
 function deepEqual(a, b) {
@@ -161,10 +164,10 @@ test('state: enforces permissions for Host, Room Admin, and Viewer across toggle
   assert.equal(addRes.ok, true);
   assert.equal(state.currentIndex, 0);
   assert.equal(state.timeline.playing, true);
-  assert.equal(state.timeline.scheduledStartHostMs, 1350);
+  assert.equal(state.timeline.anchorHostMs, 1000);
 
   assert.equal(state.applyIntent('host', { type: 'settings:update', allowAllPause: true }, 1500).ok, true);
-  const pauseRes = state.applyIntent('viewerA', { type: 'playback:pause' }, 2350);
+  const pauseRes = state.applyIntent('viewerA', { type: 'playback:pause' }, 2000);
   assert.equal(pauseRes.ok, true);
   assert.equal(state.timeline.playing, false);
   assert.ok(Math.abs(state.timeline.mediaTime - 1.0) < 0.001);
@@ -219,25 +222,6 @@ test('state: queue move, remove active/before-active, clear, and auto-advance', 
   assert.equal(state.timeline.videoId, null);
 });
 
-test('state: pauseOnBuffer toggle pauses room when buffering and sync-resumes when ready', () => {
-  const state = makeRoom();
-  state.applyIntent('host', { type: 'queue:add', id: 'q1', videoId: 'dQw4w9WgXcQ' }, 1000);
-
-  state.applyIntent('viewerA', { type: 'peer:buffer', bufferState: 'buffering' }, 2000);
-  assert.equal(state.timeline.playing, true);
-  state.applyIntent('viewerA', { type: 'peer:buffer', bufferState: 'ready' }, 2100);
-
-  state.applyIntent('host', { type: 'settings:update', pauseOnBuffer: true }, 2200);
-  state.applyIntent('viewerA', { type: 'peer:buffer', bufferState: 'buffering' }, 2350);
-  assert.equal(state.timeline.playing, false);
-  assert.equal(state.timeline.pausedByBufferPeerId, 'viewerA');
-
-  state.applyIntent('viewerA', { type: 'peer:buffer', bufferState: 'ready' }, 3000);
-  assert.equal(state.timeline.playing, true);
-  assert.equal(state.timeline.pausedByBufferPeerId, null);
-  assert.equal(state.timeline.scheduledStartHostMs, 3350);
-});
-
 test('state: deterministic host election prefers Room Admin then oldest viewer, and rebases timeline clock', () => {
   const state = makeRoom();
   state.applyIntent('host', { type: 'admin:set', peerId: 'viewerB', isAdmin: true }, 500);
@@ -247,7 +231,7 @@ test('state: deterministic host election prefers Room Admin then oldest viewer, 
   assert.equal(electNextHost(state.participants, 'host'), 'viewerA');
 
   state.applyIntent('host', { type: 'queue:add', id: 'q1', videoId: 'dQw4w9WgXcQ' }, 4650);
-  state.applyIntent('host', { type: 'playback:seek', mediaTime: 10 }, 4750);
+  state.applyIntent('host', { type: 'playback:seek', mediaTime: 10 }, 5000);
   state.migrateHost('viewerA', 3000, 3000);
   assert.equal(state.hostId, 'viewerA');
   assert.equal(state.hostEpoch, 2);
@@ -290,46 +274,48 @@ test('youtube: parseYouTubeInput extracts video and playlist IDs across URL form
 });
 
 // syncEngine.js
-test('syncEngine: computeMediaTimeAt and chooseCorrectionAction 3-zone thresholds', () => {
+test('syncEngine: adaptive deadband, computeMediaTimeAt, and 3-zone thresholds', () => {
+  assert.equal(computeEffectiveDeadband(0), DEADBAND_MS);
+  assert.equal(computeEffectiveDeadband(20), DEADBAND_MS + 30);
+  assert.equal(computeEffectiveDeadband(500), 200);
+
   const tl = {
     videoId: 'dQw4w9WgXcQ',
     playing: true,
     mediaTime: 10,
     anchorHostMs: 2000,
-    scheduledStartHostMs: 2000,
     playbackRate: 1
   };
-  assert.equal(computeMediaTimeAt(tl, 1900), 10);
   assert.equal(computeMediaTimeAt(tl, 3500), 11.5);
 
   assert.equal(chooseCorrectionAction({ driftMs: DEADBAND_MS }).action, 'hold');
-  assert.equal(chooseCorrectionAction({ driftMs: -30 }).action, 'hold');
+  assert.equal(chooseCorrectionAction({ driftMs: -50 }).action, 'hold');
 
   const pulse = chooseCorrectionAction({
-    driftMs: -150,
+    driftMs: -300,
     availableRates: [0.5, 0.75, 1, 1.25, 1.5],
     baseRate: 1,
     nowMs: 1000
   });
   assert.equal(pulse.action, 'pulse');
   assert.equal(pulse.rate, 1.25);
-  assert.equal(pulse.durationMs, 600);
+  assert.equal(pulse.durationMs, 1200);
 
   assert.equal(chooseCorrectionAction({
-    driftMs: -15,
+    driftMs: -25,
     isPulsing: true,
     nowMs: 1200,
     pulseEndMs: 1600
   }).action, 'stop_pulse');
 
   assert.equal(chooseCorrectionAction({
-    driftMs: 900,
+    driftMs: 2000,
     nowMs: 2000,
     seekCooldownUntilMs: 0
   }).action, 'seek');
 });
 
-test('syncEngine: viewer smoothly catches up via pulse and hard-seeks on large jump', () => {
+test('syncEngine: client-side prediction ignores brief stutters and recovers after buffering', () => {
   let now = 5000;
   let playerTime = 10.0;
   let rate = 1;
@@ -364,33 +350,57 @@ test('syncEngine: viewer smoothly catches up via pulse and hard-seeks on large j
     seq: 1,
     videoId: 'dQw4w9WgXcQ',
     playing: true,
-    mediaTime: 10.2,
+    mediaTime: 10.3,
     anchorHostMs: 5000,
-    scheduledStartHostMs: null,
     playbackRate: 1
   }, 'viewer');
 
+  // Initial brief drift stays untouched at 1.0x.
+  engine.tick(now);
+  assert.equal(rate, 1);
+  assert.equal(engine.getTelemetry().syncState, 'Locked');
+
+  // Sustained 300ms drift triggers gentle speed nudge.
+  now += SUSTAINED_DRIFT_MS;
+  playerTime += SUSTAINED_DRIFT_MS / 1000;
   engine.tick(now);
   assert.equal(rate, 1.25);
   assert.equal(engine.getTelemetry().syncState, 'Nudging');
 
+  // While buffering (state 3), engine never seeks; once resumed and settled, it catches up cleanly.
+  playerState = 3;
+  now += 500;
+  engine.tick(now);
+  const seeksDuringBuffer = seeks.length;
+  assert.equal(engine.getTelemetry().syncState, 'Buffering');
+  assert.equal(rate, 1);
+
+  playerState = 1;
   now += 200;
   engine.applyTimeline({
     seq: 2,
     videoId: 'dQw4w9WgXcQ',
     playing: true,
-    mediaTime: 16.0,
+    mediaTime: 18.0,
     anchorHostMs: now,
-    scheduledStartHostMs: null,
     playbackRate: 1
   }, 'viewer');
+  assert.ok(seeks.length > seeksDuringBuffer, 'Expected compensated seek on large timeline jump');
+  assert.ok(seeks[seeks.length - 1] > 18.0);
 
-  for (let i = 0; i < 6; i += 1) {
-    now += 20;
-    engine.tick(now);
-  }
-  assert.ok(seeks.length >= 1, 'Expected a latency-compensated seek on 5s jump');
-  assert.ok(seeks[0] > 16.0, `Expected compensated seek ahead of 16.0, got ${seeks[0]}`);
+  // Post-buffer recovery also catches up after settle delay without waiting full sustained window.
+  playerState = 3;
+  now += 3500;
+  engine.tick(now);
+  playerState = 1;
+  playerTime = 16.0;
+  now += 100;
+  engine.tick(now);
+  const beforeSettle = seeks.length;
+  now += POST_BUFFER_SETTLE_MS;
+  playerTime += POST_BUFFER_SETTLE_MS / 1000;
+  engine.tick(now);
+  assert.ok(seeks.length > beforeSettle, 'Expected post-buffer catch-up after settle');
 });
 
 // sponsorblock.js

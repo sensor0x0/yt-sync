@@ -1,6 +1,6 @@
-import { SCHEDULE_LEAD_MS, SEEK_LEAD_MS, MAX_BATCH_ADD } from './config.js';
+import { MAX_BATCH_ADD } from './config.js';
 
-export { SCHEDULE_LEAD_MS, MAX_BATCH_ADD };
+export { MAX_BATCH_ADD };
 
 let queueItemSeq = 0;
 function makeQueueItemId(prefix = 'q') {
@@ -11,9 +11,6 @@ function makeQueueItemId(prefix = 'q') {
 export function computeMediaTimeAt(timeline, hostNowMs) {
   if (!timeline || !timeline.videoId) return 0;
   if (!timeline.playing) return Math.max(0, timeline.mediaTime || 0);
-  if (timeline.scheduledStartHostMs != null && hostNowMs < timeline.scheduledStartHostMs) {
-    return Math.max(0, timeline.mediaTime || 0);
-  }
   const elapsedSec = (hostNowMs - timeline.anchorHostMs) / 1000;
   const rate = timeline.playbackRate || 1;
   return Math.max(0, (timeline.mediaTime || 0) + elapsedSec * rate);
@@ -67,7 +64,6 @@ export class RoomState {
     this.settings = {
       allowAllQueue: Boolean(initial?.settings?.allowAllQueue),
       allowAllPause: Boolean(initial?.settings?.allowAllPause),
-      pauseOnBuffer: Boolean(initial?.settings?.pauseOnBuffer),
       skipSponsors: Boolean(initial?.settings?.skipSponsors)
     };
     this.participants = (initial?.participants || []).map((p) => ({ ...p }));
@@ -80,9 +76,7 @@ export class RoomState {
       playing: Boolean(initial?.timeline?.playing),
       mediaTime: initial?.timeline?.mediaTime ?? 0,
       anchorHostMs: initial?.timeline?.anchorHostMs ?? 0,
-      scheduledStartHostMs: initial?.timeline?.scheduledStartHostMs ?? null,
-      playbackRate: initial?.timeline?.playbackRate ?? 1,
-      pausedByBufferPeerId: initial?.timeline?.pausedByBufferPeerId ?? null
+      playbackRate: initial?.timeline?.playbackRate ?? 1
     };
   }
 
@@ -129,7 +123,6 @@ export class RoomState {
       name: name || `User-${String(peerId).slice(0, 4)}`,
       joinedAt: typeof joinedAt === 'number' ? joinedAt : Date.now(),
       isAdmin: peerId === this.hostId ? false : Boolean(isAdmin),
-      bufferState: 'ready',
       rttMs: null,
       driftMs: null
     };
@@ -199,24 +192,19 @@ export class RoomState {
         queueItemId: null,
         playing: false,
         mediaTime: 0,
-        anchorHostMs: hostNowMs,
-        scheduledStartHostMs: null,
-        pausedByBufferPeerId: null
+        anchorHostMs: hostNowMs
       });
       return;
     }
     const item = this.queue[index];
     this.currentIndex = index;
-    const startAt = autoplay ? hostNowMs + SCHEDULE_LEAD_MS : hostNowMs;
     this._bumpTimeline({
       videoId: item.videoId,
       queueItemId: item.id,
       playing: autoplay,
       mediaTime: 0,
-      anchorHostMs: startAt,
-      scheduledStartHostMs: autoplay ? startAt : null,
-      playbackRate: 1,
-      pausedByBufferPeerId: null
+      anchorHostMs: hostNowMs,
+      playbackRate: 1
     });
   }
 
@@ -234,7 +222,7 @@ export class RoomState {
     if (intent.type.startsWith('playback:')) {
       return this._handlePlaybackIntent(senderId, intent, hostNowMs, currentHostMediaTime);
     }
-    return this._handleRoomIntent(senderId, intent, hostNowMs, currentHostMediaTime);
+    return this._handleRoomIntent(senderId, intent);
   }
 
   _handleQueueIntent(senderId, intent, hostNowMs) {
@@ -403,13 +391,10 @@ export class RoomState {
           : (typeof currentHostMediaTime === 'number'
             ? Math.max(0, currentHostMediaTime)
             : computeMediaTimeAt(this.timeline, hostNowMs));
-        const startAt = hostNowMs + SCHEDULE_LEAD_MS;
         this._bumpTimeline({
           playing: true,
           mediaTime: baseTime,
-          anchorHostMs: startAt,
-          scheduledStartHostMs: startAt,
-          pausedByBufferPeerId: null
+          anchorHostMs: hostNowMs
         });
         return { ok: true, changed: 'timeline' };
       }
@@ -427,9 +412,7 @@ export class RoomState {
         this._bumpTimeline({
           playing: false,
           mediaTime: frozenTime,
-          anchorHostMs: hostNowMs,
-          scheduledStartHostMs: null,
-          pausedByBufferPeerId: null
+          anchorHostMs: hostNowMs
         });
         return { ok: true, changed: 'timeline' };
       }
@@ -440,21 +423,10 @@ export class RoomState {
         }
         if (!this.timeline.videoId) return { ok: false, reason: 'No active video' };
         const target = Math.max(0, Number(intent.mediaTime) || 0);
-        if (this.timeline.playing) {
-          const anchor = hostNowMs + SEEK_LEAD_MS;
-          this._bumpTimeline({
-            mediaTime: target,
-            anchorHostMs: anchor,
-            scheduledStartHostMs: anchor,
-            pausedByBufferPeerId: null
-          });
-        } else {
-          this._bumpTimeline({
-            mediaTime: target,
-            anchorHostMs: hostNowMs,
-            scheduledStartHostMs: null
-          });
-        }
+        this._bumpTimeline({
+          mediaTime: target,
+          anchorHostMs: hostNowMs
+        });
         return { ok: true, changed: 'timeline' };
       }
 
@@ -490,7 +462,6 @@ export class RoomState {
         } else {
           this._bumpTimeline({
             playing: false,
-            scheduledStartHostMs: null,
             anchorHostMs: hostNowMs,
             mediaTime: typeof currentHostMediaTime === 'number'
               ? currentHostMediaTime
@@ -505,7 +476,7 @@ export class RoomState {
     }
   }
 
-  _handleRoomIntent(senderId, intent, hostNowMs, currentHostMediaTime) {
+  _handleRoomIntent(senderId, intent) {
     switch (intent.type) {
       case 'settings:update': {
         if (!this.canManageRoom(senderId)) {
@@ -517,23 +488,10 @@ export class RoomState {
         if (typeof intent.allowAllPause === 'boolean') {
           this.settings.allowAllPause = intent.allowAllPause;
         }
-        if (typeof intent.pauseOnBuffer === 'boolean') {
-          this.settings.pauseOnBuffer = intent.pauseOnBuffer;
-        }
         if (typeof intent.skipSponsors === 'boolean') {
           this.settings.skipSponsors = intent.skipSponsors;
         }
-        if (!this.settings.pauseOnBuffer && this.timeline.pausedByBufferPeerId) {
-          const startAt = hostNowMs + SCHEDULE_LEAD_MS;
-          this._bumpTimeline({
-            playing: true,
-            anchorHostMs: startAt,
-            scheduledStartHostMs: startAt,
-            pausedByBufferPeerId: null
-          });
-        } else {
-          this.stateVersion += 1;
-        }
+        this.stateVersion += 1;
         return { ok: true, changed: 'state' };
       }
 
@@ -548,47 +506,6 @@ export class RoomState {
         if (!target) return { ok: false, reason: 'Participant not found' };
         target.isAdmin = Boolean(intent.isAdmin);
         this.stateVersion += 1;
-        return { ok: true, changed: 'state' };
-      }
-
-      case 'peer:buffer': {
-        const peer = this.getParticipant(senderId);
-        if (!peer) return { ok: false, reason: 'Participant not found' };
-        const nextBuf = intent.bufferState === 'buffering' ? 'buffering' : 'ready';
-        if (peer.bufferState === nextBuf) {
-          return { ok: true, changed: 'none' };
-        }
-        peer.bufferState = nextBuf;
-        this.stateVersion += 1;
-
-        if (this.settings.pauseOnBuffer && this.timeline.videoId) {
-          if (nextBuf === 'buffering' && this.timeline.playing) {
-            const frozen = typeof currentHostMediaTime === 'number'
-              ? Math.max(0, currentHostMediaTime)
-              : computeMediaTimeAt(this.timeline, hostNowMs);
-            this._bumpTimeline({
-              playing: false,
-              mediaTime: frozen,
-              anchorHostMs: hostNowMs,
-              scheduledStartHostMs: null,
-              pausedByBufferPeerId: senderId
-            });
-            return { ok: true, changed: 'state' };
-          }
-          if (nextBuf === 'ready' && this.timeline.pausedByBufferPeerId) {
-            const anyBuffering = this.participants.some((p) => p.bufferState === 'buffering');
-            if (!anyBuffering) {
-              const startAt = hostNowMs + SCHEDULE_LEAD_MS;
-              this._bumpTimeline({
-                playing: true,
-                anchorHostMs: startAt,
-                scheduledStartHostMs: startAt,
-                pausedByBufferPeerId: null
-              });
-              return { ok: true, changed: 'state' };
-            }
-          }
-        }
         return { ok: true, changed: 'state' };
       }
 
@@ -608,17 +525,6 @@ export class RoomState {
     const oldHostNow = localNowMs + oldHostClockOffsetMs;
     const currentMedia = computeMediaTimeAt(this.timeline, oldHostNow);
 
-    let nextScheduled = null;
-    let nextAnchor = localNowMs;
-    if (
-      this.timeline.playing &&
-      this.timeline.scheduledStartHostMs != null &&
-      oldHostNow < this.timeline.scheduledStartHostMs
-    ) {
-      nextScheduled = this.timeline.scheduledStartHostMs - oldHostClockOffsetMs;
-      nextAnchor = nextScheduled;
-    }
-
     this.hostId = newHostId;
     this.hostEpoch += 1;
     const newHost = this.getParticipant(newHostId);
@@ -632,8 +538,7 @@ export class RoomState {
       ...this.timeline,
       seq: this.timeline.seq + 1,
       mediaTime: currentMedia,
-      anchorHostMs: nextAnchor,
-      scheduledStartHostMs: nextScheduled
+      anchorHostMs: localNowMs
     };
     this.stateVersion += 1;
     return this.toJSON();
